@@ -2,7 +2,9 @@ import {
   MAX_TEXT_LENGTH,
   SOFT_WARN_BYTES,
   describeSize,
+  isGzip,
   isNdjsonName,
+  loadJsonFile,
   looksLikeNdjson,
   needsSizeWarning,
   parseDocumentText,
@@ -77,7 +79,12 @@ describe('parseJsonText', () => {
   });
 
   it('accepts a scalar document', () => {
-    for (const [text, value] of [['42', 42], ['"s"', 's'], ['null', null], ['true', true]] as const) {
+    for (const [text, value] of [
+      ['42', 42],
+      ['"s"', 's'],
+      ['null', null],
+      ['true', true],
+    ] as const) {
       const r = parseJsonText(text);
       expect(r.ok).toBe(true);
       if (r.ok) expect(r.value).toBe(value);
@@ -157,6 +164,10 @@ describe('parseNdjsonText', () => {
 describe('isNdjsonName', () => {
   it('recognises the three names the format goes by', () => {
     for (const name of ['x.ndjson', 'x.jsonl', 'x.jsonlines', 'X.NDJSON', 'a.b.jsonl']) {
+      expect(isNdjsonName(name)).toBe(true);
+    }
+    // Compressed, under the names pipelines give their slices.
+    for (const name of ['chunk-00001.ndjson.gz', 'x.jsonl.gz', 'X.NDJSON.GZ']) {
       expect(isNdjsonName(name)).toBe(true);
     }
     for (const name of ['x.json', 'ndjson.txt', 'x.json.gz', 'x']) {
@@ -267,6 +278,103 @@ describe('needsSizeWarning', () => {
 
   it('warns about a small file when the open ones are already past the threshold', () => {
     expect(needsSizeWarning(fakeFile(1), SOFT_WARN_BYTES)).toBe(true);
+  });
+});
+
+describe('isGzip', () => {
+  it('recognises the two bytes every gzip stream starts with', () => {
+    expect(isGzip(new Uint8Array([0x1f, 0x8b]))).toBe(true);
+    expect(isGzip(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]))).toBe(true);
+  });
+
+  it('rejects JSON text and anything too short to tell', () => {
+    expect(isGzip(new TextEncoder().encode('{"a":1}'))).toBe(false);
+    expect(isGzip(new Uint8Array([0x1f]))).toBe(false);
+    expect(isGzip(new Uint8Array([]))).toBe(false);
+  });
+});
+
+/** Compress text the way a pipeline stores its slices. */
+async function gzip(text: string): Promise<Uint8Array<ArrayBuffer>> {
+  const compressed = new Response(text).body!.pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(compressed).arrayBuffer());
+}
+
+describe('loadJsonFile', () => {
+  // The four accounts of a real slice, as the Importer writes them.
+  const ACCOUNTS =
+    '{"iban":"BE43856327538070","extension":null,"libelle":{"libelleFr":"8070"}}\n' +
+    '{"iban":"BE95352551478690","extension":null,"libelle":{"libelleFr":"8690"}}\n';
+
+  it('reads a gzip-compressed NDJSON slice', async () => {
+    const file = new File([await gzip(ACCOUNTS)], 'chunk-compte-00001.ndjson.gz');
+    const r = await loadJsonFile(file);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.compressed).toBe(true);
+      expect(r.format).toBe('ndjson');
+      expect(r.recordCount).toBe(2);
+      expect(r.charSize).toBe(ACCOUNTS.length);
+      expect((r.value as { iban: string }[])[1].iban).toBe('BE95352551478690');
+    }
+  });
+
+  it('lets the content decide: gzip under any name, JSON inside', async () => {
+    const file = new File([await gzip('{"a":[1,2]}')], 'export.json');
+    const r = await loadJsonFile(file);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.compressed).toBe(true);
+      expect(r.format).toBe('json');
+      expect(r.value).toEqual({ a: [1, 2] });
+    }
+  });
+
+  it('still reads a plain file as it is', async () => {
+    const r = await loadJsonFile(new File([ACCOUNTS], 'chunk-compte-00001.ndjson'));
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.compressed).toBe(false);
+      expect(r.recordCount).toBe(2);
+    }
+  });
+
+  it('strips a UTF-8 BOM inside the compressed text', async () => {
+    const r = await loadJsonFile(new File([await gzip(BOM + '{"a":1}')], 'x.json.gz'));
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value).toEqual({ a: 1 });
+  });
+
+  it('says a gzip file that decompresses to nothing is empty', async () => {
+    // What an Importer slice with no line looks like: 20 bytes of gzip framing.
+    const file = new File([await gzip('')], 'chunk-caisse-00001.ndjson.gz');
+    const r = await loadJsonFile(file);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.kind).toBe('empty');
+      expect(r.error.message).toContain('gzip');
+    }
+  });
+
+  it('reports a damaged gzip file as such, not as invalid JSON', async () => {
+    const whole = await gzip(ACCOUNTS);
+    const file = new File([whole.slice(0, whole.length - 12)], 'chunk-compte-00001.ndjson.gz');
+    const r = await loadJsonFile(file);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.kind).toBe('read-failed');
+      expect(r.error.message).toContain('could not be decompressed');
+    }
+  });
+
+  it('reports a syntax error inside a compressed file at its decompressed line', async () => {
+    const file = new File([await gzip('{"a":1}\n{"a":}\n')], 'broken.ndjson.gz');
+    const r = await loadJsonFile(file);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.kind).toBe('syntax');
+      expect(r.error.location?.line).toBe(2);
+    }
   });
 });
 

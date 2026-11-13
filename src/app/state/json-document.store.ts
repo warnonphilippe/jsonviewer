@@ -30,13 +30,25 @@ export interface DocumentMeta {
   readonly format: DocumentFormat;
   /** Number of records, for NDJSON only. */
   readonly recordCount?: number;
+  /** Size on disk: compressed, for a gzip file. */
   readonly byteSize: number;
   readonly charSize: number;
+  /** The file was gzip-compressed and has been decompressed to be read. */
+  readonly compressed: boolean;
   readonly nodeCount: number;
   readonly schemaNodeCount: number;
   readonly readMs: number;
   readonly parseMs: number;
   readonly schemaMs: number;
+}
+
+/** "NDJSON · 5,000 records", "JSON", prefixed with "gzip · " for a compressed file. */
+export function describeFormat(meta: DocumentMeta): string {
+  const format =
+    meta.format === 'ndjson'
+      ? `NDJSON · ${(meta.recordCount ?? 0).toLocaleString()} records`
+      : 'JSON';
+  return meta.compressed ? `gzip · ${format}` : format;
 }
 
 /** Provided per tab, never at the root: see `TabsStore`. */
@@ -115,6 +127,7 @@ export class JsonDocumentStore {
       recordCount: outcome.recordCount,
       byteSize: file.size,
       charSize: outcome.charSize,
+      compressed: outcome.compressed,
       nodeCount: countNodes(outcome.value),
       schemaNodeCount: allSchemaNodes(schema).size,
       readMs: outcome.timings.readMs,

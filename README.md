@@ -24,9 +24,11 @@ the file is read in the browser and never leaves it.
 
 ![The landing screen: a drop target, the three things the viewer does, and the keyboard legend](docs/images/empty.png)
 
-`.json`, `.ndjson`, `.jsonl` and `.jsonlines` all open. A file over ~512 MB is
-refused up front rather than failing halfway (see *Two hard limits*, below), and
-one over 200 MB asks before it commits the memory.
+`.json`, `.ndjson`, `.jsonl` and `.jsonlines` all open, and so do their
+gzip-compressed forms (`chunk-00001.ndjson.gz`): there is no need to decompress
+them first. A file over ~512 MB is refused up front rather than failing halfway
+(see *Two hard limits*, below), and one over 200 MB asks before it commits the
+memory.
 
 ## Several files at once
 
@@ -240,6 +242,27 @@ on the document so the caret frame shows the records around it.
 Blank lines are ignored, a UTF-8 BOM is stripped, and CRLF files — which is how
 the real exports arrive — read the same as LF ones.
 
+### Compressed files
+
+Either format may arrive **gzip-compressed**, which is how pipelines store their
+slices. The first two bytes decide, not the name: every gzip stream starts with
+`1f 8b`, which no JSON text can. Such a file is decompressed in the browser with
+`DecompressionStream`, then read exactly like the text it holds. The status bar
+and the tab's tooltip say `gzip · NDJSON · 4 records`; the size shown stays the
+size on disk.
+
+- A `.gz` that decompresses to nothing — a slice with no record — is reported
+  as empty, not as invalid JSON.
+- A truncated or damaged one is reported as such.
+- The 200 MB warning is based on the size **on disk**, the only one known
+  before reading. A compressed file can hold ten times that once inflated; the
+  ~512 MB limit is then checked on the decompressed text.
+
+Why this matters: opened as text, a gzip file fails at line 1, column 1. And
+macOS's Archive Utility can refuse a perfectly valid one with *Error 79 -
+Inappropriate file type or format*: libarchive mistakes a few NDJSON lines for
+an *mtree* manifest. `gunzip` reads it; this viewer now does too.
+
 ## The source file is never modified
 
 Files are read through `<input type="file">` and drag-and-drop only. There is no
@@ -274,7 +297,8 @@ of the parsed graph alone costs more than parsing it again.
 1. **~512 MB of text.** A JS engine cannot hold a string longer than 536,870,888
    characters, so a larger file cannot be decoded at all — in a worker or
    anywhere else. Files above it are refused up front with a clear message
-   instead of failing with a `RangeError`.
+   instead of failing with a `RangeError`. A gzip file is checked again once
+   decompressed, since only then is its text length known.
 2. **Browsers clamp element height** (~33.5M px in Chromium/WebKit, ~17.9M px in
    Gecko). A fixed-size virtual scroller's spacer *is* one very tall element, and
    past the clamp the viewport silently cannot reach its own bottom — rows exist
@@ -384,7 +408,7 @@ The underlying npm scripts remain available:
 
 ```bash
 npm start          # dev server (Vite)
-npm test           # unit tests (Vitest) — 226 tests
+npm test           # unit tests (Vitest) — 235 tests
 npm run build      # production build
 ```
 

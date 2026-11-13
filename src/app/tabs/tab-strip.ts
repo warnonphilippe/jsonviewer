@@ -9,6 +9,7 @@ import {
 import { AppIcon } from '../ui/icon';
 import { DocumentTab, TabsStore } from '../state/tabs.store';
 import { describeSize } from '../core/load-json';
+import { describeFormat } from '../state/json-document.store';
 import { isTabStep, stepTab } from '../core/tab-order';
 
 /**
@@ -55,11 +56,7 @@ export class AppTabStrip {
     if (tab.doc.isLoading()) return `${name} — loading…`;
     const meta = tab.doc.meta();
     if (!meta) return name;
-    const format =
-      meta.format === 'ndjson'
-        ? `NDJSON · ${(meta.recordCount ?? 0).toLocaleString()} records`
-        : 'JSON';
-    return `${name} — ${describeSize(meta.byteSize)} · ${format}`;
+    return `${name} — ${describeSize(meta.byteSize)} · ${describeFormat(meta)}`;
   }
 
   /** The middle button closes, as it does in a browser. */

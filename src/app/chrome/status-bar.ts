@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
-import { JsonDocumentStore } from '../state/json-document.store';
+import { JsonDocumentStore, describeFormat } from '../state/json-document.store';
 import { ViewerStore } from '../state/viewer.store';
 import { describeSize } from '../core/load-json';
 
@@ -26,10 +26,7 @@ export class AppStatusBar {
 
   protected readonly format = computed(() => {
     const meta = this.doc.meta();
-    if (!meta) return '';
-    return meta.format === 'ndjson'
-      ? `NDJSON · ${(meta.recordCount ?? 0).toLocaleString()} records`
-      : 'JSON';
+    return meta ? describeFormat(meta) : '';
   });
 
   protected readonly nodes = computed(() => this.doc.meta()?.nodeCount.toLocaleString() ?? '');

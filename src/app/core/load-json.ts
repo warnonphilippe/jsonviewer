@@ -11,6 +11,11 @@
  * An NDJSON document becomes an array of its records, so the tree, the structure
  * view, search and the paths all work on it unchanged.
  *
+ * Either may arrive gzip-compressed, as pipelines store their slices
+ * (`chunk-00001.ndjson.gz`). The first two bytes decide, not the name: a gzip
+ * file is decompressed in the browser with `DecompressionStream`, then read
+ * exactly like the plain text it holds.
+ *
  * Memory rule: the decoded text is never stored anywhere. It lives in a local,
  * is parsed, and falls out of scope. Retaining it would permanently add ~107MB
  * for the reference file -- more than the parsed graph itself, which is ~38MB.
@@ -30,7 +35,8 @@ export const SOFT_WARN_BYTES = 200 * 1024 * 1024;
 
 /** What the file picker offers. Content, not extension, decides the rest. */
 export const ACCEPTED_TYPES =
-  '.json,.ndjson,.jsonl,.jsonlines,application/json,text/json,application/x-ndjson';
+  '.json,.ndjson,.jsonl,.jsonlines,.gz,' +
+  'application/json,text/json,application/x-ndjson,application/gzip';
 
 export type LoadErrorKind = 'empty' | 'too-large' | 'syntax' | 'read-failed' | 'out-of-memory';
 
@@ -39,13 +45,36 @@ export type DocumentFormat = 'json' | 'ndjson';
 
 /**
  * Extensions that mean NDJSON by convention. `.jsonl` and `.jsonlines` are the
- * same format under other names; all three are in the wild.
+ * same format under other names; all three are in the wild, and so are their
+ * compressed forms (`.ndjson.gz`).
  */
-const NDJSON_NAME = /\.(ndjson|jsonl|jsonlines)$/i;
+const NDJSON_NAME = /\.(ndjson|jsonl|jsonlines)(\.gz)?$/i;
 
 /** True when the file name claims NDJSON. Only the name is inspected. */
 export function isNdjsonName(fileName: string): boolean {
   return NDJSON_NAME.test(fileName);
+}
+
+/**
+ * True when these leading bytes open a gzip stream: every gzip member starts
+ * with 0x1f 0x8b (RFC 1952). No JSON text can, so the test is unambiguous.
+ */
+export function isGzip(head: Uint8Array): boolean {
+  return head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b;
+}
+
+/**
+ * Decompress gzip bytes and decode them as UTF-8.
+ *
+ * The compressed bytes are held while they inflate; they are a fraction of the
+ * text they produce, which has to be held anyway. `Response.text()` decodes the
+ * way `Blob.text()` does, BOM stripping included, so a compressed file reads
+ * exactly like its plain form. A truncated or damaged stream rejects with a
+ * `TypeError`; text past the engine's string limit rejects with a `RangeError`.
+ */
+export function gunzipText(compressed: ArrayBuffer): Promise<string> {
+  const inflated = new Response(compressed).body!.pipeThrough(new DecompressionStream('gzip'));
+  return new Response(inflated).text();
 }
 
 export interface LoadError {
@@ -79,7 +108,10 @@ export type LoadOutcome =
       readonly value: unknown;
       readonly format: DocumentFormat;
       readonly recordCount?: number;
+      /** Length of the decoded text: after decompression, for a gzip file. */
       readonly charSize: number;
+      /** The file was gzip-compressed and has been decompressed. */
+      readonly compressed: boolean;
       readonly timings: LoadTimings;
     }
   | { readonly ok: false; readonly error: LoadError };
@@ -363,8 +395,37 @@ export function nextPaint(): Promise<void> {
   });
 }
 
+/** Why reading failed, worded for a plain or a gzip file. */
+function readError(cause: unknown, compressed: boolean): LoadError {
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  if (compressed && cause instanceof RangeError) {
+    return {
+      kind: 'too-large',
+      message:
+        'Decompressed, this file holds more than about 512 MB of text. A browser ' +
+        'cannot hold that in a single string, so it cannot be opened here.',
+      detail,
+    };
+  }
+  if (compressed) {
+    return {
+      kind: 'read-failed',
+      message:
+        'This file is gzip-compressed, but it could not be decompressed. It may be ' +
+        'truncated or damaged.',
+      detail,
+    };
+  }
+  return {
+    kind: 'read-failed',
+    message: 'The file could not be read. It may have been moved or changed since you chose it.',
+    detail,
+  };
+}
+
 /**
- * Read and parse a file, JSON or NDJSON. The decoded text is never retained.
+ * Read and parse a file, JSON or NDJSON, plain or gzip-compressed. The decoded
+ * text is never retained.
  *
  * The name only chooses which format is tried first: the content decides.
  */
@@ -374,21 +435,25 @@ export async function loadJsonFile(file: File): Promise<LoadOutcome> {
 
   const readStarted = performance.now();
   let text: string;
+  let compressed = false;
   try {
-    text = await file.text();
+    compressed = isGzip(new Uint8Array(await file.slice(0, 2).arrayBuffer()));
+    text = compressed ? await gunzipText(await file.arrayBuffer()) : await file.text();
   } catch (cause) {
-    return {
-      ok: false,
-      error: {
-        kind: 'read-failed',
-        message:
-          'The file could not be read. It may have been moved or changed since you chose it.',
-        detail: cause instanceof Error ? cause.message : String(cause),
-      },
-    };
+    return { ok: false, error: readError(cause, compressed) };
   }
   const readMs = performance.now() - readStarted;
   const charSize = text.length;
+
+  if (compressed && charSize === 0) {
+    return {
+      ok: false,
+      error: {
+        kind: 'empty',
+        message: 'This file is gzip-compressed, and empty once decompressed.',
+      },
+    };
+  }
 
   // Let the progress indicator paint before the parse blocks the thread.
   await nextPaint();
@@ -405,6 +470,7 @@ export async function loadJsonFile(file: File): Promise<LoadOutcome> {
     format: parsed.format,
     recordCount: parsed.recordCount,
     charSize,
+    compressed,
     timings: { readMs, parseMs: parsed.parseMs },
   };
 }
