@@ -2,6 +2,7 @@ import {
   ITEM,
   allSchemaNodes,
   buildSchema,
+  carryOverState,
   describeType,
   escapePointerSegment,
   flattenSchema,
@@ -195,5 +196,29 @@ describe('schemaNodeAt', () => {
     const s = buildSchema({ t: 1 });
     expect(schemaNodeAt(s, ['nope'])).toBeUndefined();
     expect(schemaNodeAt(s, ['t', 'deeper'])).toBeUndefined();
+  });
+});
+
+describe('carryOverState', () => {
+  it('keeps what was open open in a rebuilt schema, position by position', () => {
+    const before = buildSchema({ rows: [{ a: 1, sub: { x: 1 } }], other: { y: 2 } });
+    const after = buildSchema({ rows: [{ a: 1, b: 2, sub: { x: 1 } }], added: true });
+    const rows = before.fields.get('rows')!;
+    const other = before.fields.get('other')!;
+    const state = carryOverState(
+      {
+        expanded: new Set<object>([rows, rows.items!]),
+        collapsed: new Set<object>([rows.items!.fields.get('sub')!]),
+        autoExpandDepth: 0,
+        revealed: new Map<object, number>([[rows, 20], [other, 5]]),
+      },
+      before,
+      after,
+    );
+    const newRows = after.fields.get('rows')!;
+    expect(state.expanded).toEqual(new Set([newRows, newRows.items]));
+    expect(state.collapsed).toEqual(new Set([newRows.items!.fields.get('sub')]));
+    // `other` is gone from the document, and so from the state.
+    expect([...state.revealed]).toEqual([[newRows, 20]]);
   });
 });

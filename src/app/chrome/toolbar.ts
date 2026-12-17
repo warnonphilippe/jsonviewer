@@ -14,7 +14,8 @@ import { JsonDocumentStore } from '../state/json-document.store';
 import { ViewKind, ViewerStore } from '../state/viewer.store';
 import { ThemeStore } from '../state/theme.store';
 import { ShellStore } from '../state/shell.store';
-import { ACCEPTED_TYPES } from '../core/load-json';
+import { EditorStore } from '../state/editor.store';
+import { INPUT_ACCEPT, OpenedFile, canSaveInPlace, pickFilesToOpen } from '../io/file-system';
 
 /**
  * A tab's application bar: which view, and what you are searching for.
@@ -43,13 +44,31 @@ export class AppToolbar {
   protected readonly doc = inject(JsonDocumentStore);
   protected readonly store = inject(ViewerStore);
   protected readonly themes = inject(ThemeStore);
+  protected readonly editor = inject(EditorStore);
   private readonly shell = inject(ShellStore);
 
-  readonly openFile = output<File[]>();
+  readonly openFile = output<OpenedFile[]>();
   readonly closeFile = output<void>();
   readonly showShortcuts = output<void>();
 
-  protected readonly accept = ACCEPTED_TYPES;
+  protected readonly accept = INPUT_ACCEPT;
+
+  /**
+   * Where the browser can save a file back, it is opened through its picker,
+   * which gives a handle on it; elsewhere, through `<input type="file">`.
+   */
+  protected readonly picker = canSaveInPlace();
+
+  /** What Save does, for its tooltip. */
+  protected readonly saveTitle = computed(() => {
+    const handle = this.doc.handle();
+    if (handle) return `Save to ${handle.name} (Ctrl/Cmd+S)`;
+    return this.picker
+      ? 'Save as… (Ctrl/Cmd+S)'
+      : 'Save — downloads a copy: this browser cannot write to files (Ctrl/Cmd+S)';
+  });
+
+  protected readonly busy = computed(() => this.doc.saving() !== null);
 
   private readonly searchInput = viewChild<ElementRef<HTMLInputElement>>('search');
 
@@ -89,8 +108,31 @@ export class AppToolbar {
 
   protected readonly overflowItems = computed<MenuItem[]>(() => {
     const theme = this.themes.theme();
+    const editing: MenuItem[] = this.doc.hasDocument()
+      ? [
+          {
+            id: 'save-as',
+            label: this.picker ? 'Save as…' : 'Download a copy',
+            icon: 'save',
+            keyHint: this.picker ? '⇧ Ctrl S' : undefined,
+            disabled: this.busy(),
+          },
+          {
+            id: 'add-root',
+            label: 'Add to the root',
+            icon: 'plus',
+            disabled: !this.editor.canAddToRoot(),
+          },
+        ]
+      : [];
     return [
-      { id: 'theme-system', label: 'Theme: system', checked: theme === 'system' },
+      ...editing,
+      {
+        id: 'theme-system',
+        label: 'Theme: system',
+        checked: theme === 'system',
+        separatorBefore: editing.length > 0,
+      },
       { id: 'theme-light', label: 'Theme: light', checked: theme === 'light' },
       { id: 'theme-dark', label: 'Theme: dark', checked: theme === 'dark' },
       {
@@ -113,7 +155,22 @@ export class AppToolbar {
     const files = Array.from(input.files ?? []);
     // Clear it so choosing the same file again still fires a change.
     input.value = '';
-    if (files.length > 0) this.openFile.emit(files);
+    if (files.length > 0) this.openFile.emit(files.map((file) => ({ file, handle: null })));
+  }
+
+  protected async pickFiles(): Promise<void> {
+    try {
+      const opened = await pickFilesToOpen();
+      if (opened.length > 0) this.openFile.emit(opened);
+    } catch (cause) {
+      console.error(cause);
+    }
+  }
+
+  // --- editing ---------------------------------------------------------------
+
+  protected save(): void {
+    void this.doc.save();
   }
 
   // --- the views -----------------------------------------------------------
@@ -194,6 +251,12 @@ export class AppToolbar {
         break;
       case 'close':
         this.closeFile.emit();
+        break;
+      case 'save-as':
+        void this.doc.saveAs();
+        break;
+      case 'add-root':
+        this.editor.addToRoot();
         break;
     }
     this.popover.set(null);

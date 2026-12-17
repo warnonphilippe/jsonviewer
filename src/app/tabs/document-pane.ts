@@ -1,4 +1,5 @@
 import {
+  ApplicationRef,
   ChangeDetectionStrategy,
   Component,
   HostListener,
@@ -14,6 +15,7 @@ import { AppBreadcrumb } from '../chrome/breadcrumb';
 import { AppStatusBar } from '../chrome/status-bar';
 import { AppEmptyState } from '../chrome/empty-state';
 import { AppErrorPanel } from '../chrome/error-panel';
+import { AppJsonEditor } from '../chrome/json-editor';
 import { ContextMenu } from '../ui/context-menu';
 import { AppIcon } from '../ui/icon';
 import { JsonDocumentStore } from '../state/json-document.store';
@@ -21,6 +23,18 @@ import { ViewerStore } from '../state/viewer.store';
 import { NodeActions, NodeActionId } from '../state/node-actions';
 import { ShellStore } from '../state/shell.store';
 import { TAB_ID, TabsStore } from '../state/tabs.store';
+import { EditorStore } from '../state/editor.store';
+import { ToastStore } from '../state/toast.store';
+import { OpenedFile } from '../io/file-system';
+
+/** Where Ctrl/Cmd+Z belongs to the field, for its own text, not to the document. */
+function isTextField(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLElement && target.isContentEditable) ||
+    (target instanceof HTMLInputElement && !['checkbox', 'radio', 'button'].includes(target.type))
+  );
+}
 
 /**
  * One tab's document: its toolbar, its bars, its tree and its row menu.
@@ -39,6 +53,7 @@ import { TAB_ID, TabsStore } from '../state/tabs.store';
     AppStatusBar,
     AppEmptyState,
     AppErrorPanel,
+    AppJsonEditor,
     ContextMenu,
     AppIcon,
   ],
@@ -51,7 +66,10 @@ export class DocumentPane {
   protected readonly store = inject(ViewerStore);
   protected readonly actions = inject(NodeActions);
   protected readonly shell = inject(ShellStore);
+  private readonly editor = inject(EditorStore);
+  private readonly toast = inject(ToastStore);
   private readonly tabs = inject(TabsStore);
+  private readonly appRef = inject(ApplicationRef);
   private readonly id = inject(TAB_ID);
 
   private readonly tree = viewChild(JsonTree);
@@ -96,12 +114,21 @@ export class DocumentPane {
       this.rowMenu.set(null);
       this.toolbar()?.dismissPopover();
     });
+
+    // Closing the JSON editor hands the keyboard back to the tree, on the
+    // node it edited.
+    let editing = false;
+    effect(() => {
+      const open = this.editor.jsonEdit() !== null;
+      if (editing && !open && this.isActive()) this.tree()?.focus();
+      editing = open;
+    });
   }
 
   // --- the file -----------------------------------------------------------
 
   /** From the toolbar's picker: each file opens in a tab of its own. */
-  protected open(files: File[]): void {
+  protected open(files: OpenedFile[]): void {
     this.tabs.open(files);
   }
 
@@ -120,7 +147,13 @@ export class DocumentPane {
     const request = this.rowMenu();
     this.rowMenu.set(null);
     if (request) this.actions.run(id as NodeActionId, request.index);
-    this.tree()?.focus();
+    if (this.editor.inline()) {
+      // The action opened a field in a row (rename, add a field): render it
+      // now, so it is focused before the first key is typed into it.
+      this.appRef.tick();
+    } else if (!this.editor.jsonEdit()) {
+      this.tree()?.focus();
+    }
   }
 
   protected closeRowMenu(): void {
@@ -131,17 +164,47 @@ export class DocumentPane {
   // --- shortcuts ----------------------------------------------------------
 
   /**
-   * Ctrl/Cmd+F, for the tab on screen. On the document rather than the host,
-   * so it also works while the focus is on the tab strip -- every pane hears
-   * it, and only the active one acts.
+   * Ctrl/Cmd+F, S, Shift+S, Z, Shift+Z and Y, for the tab on screen. On the
+   * document rather than the host, so they also work while the focus is on
+   * the tab strip -- every pane hears them, and only the active one acts.
    */
   @HostListener('document:keydown', ['$event'])
   protected onDocumentKeydown(event: KeyboardEvent): void {
-    const isFind = (event.metaKey || event.ctrlKey) && event.key === 'f';
-    if (!isFind || !this.isActive() || !this.doc.hasDocument()) return;
-    // The browser's own find would only see the ~40 virtualised rows in the
-    // DOM, which is actively misleading -- so this shadows it deliberately.
-    event.preventDefault();
-    this.toolbar()?.focusSearch();
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+    if (!this.isActive() || !this.doc.hasDocument()) return;
+    switch (event.key.toLowerCase()) {
+      case 'f':
+        // The browser's own find would only see the ~40 virtualised rows in
+        // the DOM, which is actively misleading -- so this shadows it.
+        event.preventDefault();
+        this.toolbar()?.focusSearch();
+        return;
+      case 's':
+        // Shadows the browser's "save page", which would save the app itself.
+        event.preventDefault();
+        this.saveShortcut(event.shiftKey);
+        return;
+      case 'z':
+        if (isTextField(event.target)) return;
+        event.preventDefault();
+        if (event.shiftKey) this.editor.redo();
+        else this.editor.undo();
+        return;
+      case 'y':
+        if (isTextField(event.target) || event.shiftKey) return;
+        event.preventDefault();
+        this.editor.redo();
+        return;
+    }
+  }
+
+  /** A value being typed in a row is applied first: it is part of what is saved. */
+  private saveShortcut(saveAs: boolean): void {
+    if (!this.editor.commitInline()) {
+      const reason = this.editor.inline()?.error;
+      if (reason) this.toast.show(`Not saved: ${reason}`);
+      return;
+    }
+    void (saveAs ? this.doc.saveAs() : this.doc.save());
   }
 }

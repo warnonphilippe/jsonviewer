@@ -45,7 +45,33 @@
       } @else {
         <span class="twisty" aria-hidden="true">{{ twisty(row, i) }}</span>
 
-        <span class="jv-key" [class.is-index]="isIndexKey(row)">{{ keyLabel(row) }}</span>
+        @let editing = editor.inline();
+        @if (editing && editing.index === i && editing.field === 'key') {
+          <input
+            appFocusOnInit
+            class="jv-input is-key"
+            [class.is-invalid]="editing.error"
+            [value]="editing.draft"
+            [title]="editing.error ?? 'Enter to rename, Tab to go on to the value, Esc to cancel'"
+            [attr.aria-label]="'New name for ' + keyLabel(row)"
+            [attr.aria-invalid]="editing.error ? 'true' : null"
+            [style.width.ch]="inputWidth(editing.draft, 8)"
+            spellcheck="false"
+            autocomplete="off"
+            (input)="onDraft($event, i, 'key')"
+            (keydown)="onInlineKeydown($event, i, 'key')"
+            (blur)="onInlineBlur(i, 'key')"
+            (click)="$event.stopPropagation()"
+            (dblclick)="$event.stopPropagation()"
+          />
+        } @else {
+          <span
+            class="jv-key"
+            [class.is-index]="isIndexKey(row)"
+            (dblclick)="onKeyDblClick($event, i)"
+            >{{ keyLabel(row) }}</span
+          >
+        }
 
         <span class="jv-badge" [attr.data-type]="badge(row)">{{ typeOf(row) }}</span>
 
@@ -55,8 +81,30 @@
 
         @if (row.meta) {
           <span class="jv-stats">{{ statsText(row) }}</span>
+        } @else if (editing && editing.index === i && editing.field === 'value') {
+          <input
+            appFocusOnInit
+            class="jv-input"
+            [class.is-invalid]="editing.error"
+            [value]="editing.draft"
+            [title]="editing.error ?? valueHint(row)"
+            [attr.aria-label]="'New value for ' + keyLabel(row)"
+            [attr.aria-invalid]="editing.error ? 'true' : null"
+            spellcheck="false"
+            autocomplete="off"
+            (input)="onDraft($event, i, 'value')"
+            (keydown)="onInlineKeydown($event, i, 'value')"
+            (blur)="onInlineBlur(i, 'value')"
+            (click)="$event.stopPropagation()"
+            (dblclick)="$event.stopPropagation()"
+          />
         } @else {
-          <span class="jv-value" [attr.data-type]="badge(row)">{{ valueText(row) }}</span>
+          <span
+            class="jv-value"
+            [attr.data-type]="badge(row)"
+            (dblclick)="onValueDblClick($event, i)"
+            >{{ valueText(row) }}</span
+          >
         }
 
         <!-- Absolutely positioned: the row is exactly --row-height and must
@@ -64,8 +112,18 @@
              context bar, so showing both would put two clusters on screen at
              once. Hidden from assistive tech because the tree is a single tab
              stop; the same actions are on Shift+F10 and the context menu. -->
-        @if (i === hoveredIndex()) {
+        @if (i === hoveredIndex() && !(editing && editing.index === i)) {
           <span class="row-actions" aria-hidden="true">
+            @if (editor.enabled()) {
+              <button
+                type="button"
+                tabindex="-1"
+                [title]="row.ref ? 'Edit as JSON (F2)' : 'Edit value (F2)'"
+                (click)="runAction($event, i, 'edit-value')"
+              >
+                <app-icon name="pencil" [size]="12" />
+              </button>
+            }
             <button
               type="button"
               tabindex="-1"

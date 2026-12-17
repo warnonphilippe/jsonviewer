@@ -11,6 +11,8 @@ import {
 import { JsonDocumentStore } from './json-document.store';
 import { ViewerStore } from './viewer.store';
 import { NodeActions } from './node-actions';
+import { EditorStore } from './editor.store';
+import { OpenedFile } from '../io/file-system';
 import { describeSize, estimatedMemory, needsSizeWarning } from '../core/load-json';
 import { activeAfterClose } from '../core/tab-order';
 
@@ -50,6 +52,9 @@ export class TabsStore {
     () => this._tabs().find((tab) => tab.id === this._activeId()) ?? this._tabs()[0],
   );
 
+  /** Some tab holds changes that are not saved. */
+  readonly anyDirty = computed(() => this._tabs().some((tab) => tab.doc.dirty()));
+
   /** The landing screen: a single tab, with nothing in it. */
   readonly isEmpty = computed(() => {
     const tabs = this._tabs();
@@ -83,27 +88,34 @@ export class TabsStore {
    * how a page dies. A tab is only created when its turn comes, so no tab ever
    * sits on the landing screen while it waits.
    */
-  open(files: readonly File[]): void {
+  open(files: readonly OpenedFile[]): void {
     const current = this.active();
     const phase = current.doc.phase();
     const reused = phase === 'idle' || phase === 'error' ? current : null;
 
-    this.confirmSizes(files).forEach((file, position) => {
+    this.confirmSizes(files).forEach((opened, position) => {
       const target = position === 0 ? reused : null;
       this.queue = this.queue
-        .then(() => this.load(file, target, position === 0))
+        .then(() => this.load(opened, target, position === 0))
         .catch((error: unknown) => reportError(error));
     });
   }
 
   /**
    * Close a tab and release its memory. The last tab is emptied instead, which
-   * is what closing the only file did before there were tabs.
+   * is what closing the only file did before there were tabs. A tab with
+   * unsaved changes asks first.
    */
   close(id: number): void {
     const tabs = this._tabs();
     const tab = tabs.find((candidate) => candidate.id === id);
     if (!tab) return;
+    if (
+      tab.doc.dirty() &&
+      !confirm(`${tab.doc.fileName()} has unsaved changes. Close it and lose them?`)
+    ) {
+      return;
+    }
     if (tabs.length === 1) {
       tab.doc.close();
       return;
@@ -127,7 +139,13 @@ export class TabsStore {
   private create(): DocumentTab {
     const id = ++this.seq;
     const injector = createEnvironmentInjector(
-      [JsonDocumentStore, ViewerStore, NodeActions, { provide: TAB_ID, useValue: id }],
+      [
+        JsonDocumentStore,
+        ViewerStore,
+        EditorStore,
+        NodeActions,
+        { provide: TAB_ID, useValue: id },
+      ],
       this.parent,
       `Tab ${id}`,
     );
@@ -135,7 +153,7 @@ export class TabsStore {
   }
 
   /** Load one file into `target`, or into a new tab when it has none -- or it was closed meanwhile. */
-  private async load(file: File, target: DocumentTab | null, show: boolean): Promise<void> {
+  private async load(opened: OpenedFile, target: DocumentTab | null, show: boolean): Promise<void> {
     let tab = target && this._tabs().includes(target) ? target : null;
     if (!tab) {
       const created = this.create();
@@ -143,7 +161,7 @@ export class TabsStore {
       tab = created;
     }
     if (show) this._activeId.set(tab.id);
-    await tab.doc.open(file);
+    await tab.doc.open(opened.file, opened.handle);
   }
 
   /**
@@ -152,9 +170,9 @@ export class TabsStore {
    * Asked up front, for every file in turn, so a batch never stops halfway to
    * wait for an answer. A reused tab counts for nothing: it holds no document.
    */
-  private confirmSizes(files: readonly File[]): File[] {
+  private confirmSizes(files: readonly OpenedFile[]): OpenedFile[] {
     let openBytes = this._tabs().reduce((sum, tab) => sum + (tab.doc.meta()?.byteSize ?? 0), 0);
-    return files.filter((file) => {
+    return files.filter(({ file }) => {
       if (needsSizeWarning(file, openBytes)) {
         const already =
           openBytes > 0 ? `, on top of the ${describeSize(openBytes)} of files already open` : '';

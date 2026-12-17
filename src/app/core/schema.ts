@@ -278,3 +278,44 @@ export function schemaChain(schema: SchemaNode, keys: readonly string[]): Schema
   }
   return chain;
 }
+
+/**
+ * Carry the structure view's expansion over to a schema rebuilt after an edit.
+ *
+ * Expansion is keyed by SchemaNode identity, and a rebuild makes every node
+ * anew, so without this each edit would fold the structure view shut. Old and
+ * new trees are walked side by side, key by key; a position that no longer
+ * exists simply drops out.
+ */
+export function carryOverState(state: TreeState, from: SchemaNode, to: SchemaNode): TreeState {
+  const moved = new Map<object, object>();
+  const stack: [SchemaNode, SchemaNode][] = [[from, to]];
+  while (stack.length > 0) {
+    const [before, after] = stack.pop()!;
+    moved.set(before, after);
+    for (const [key, child] of before.fields) {
+      const next = after.fields.get(key);
+      if (next) stack.push([child, next]);
+    }
+    if (before.items && after.items) stack.push([before.items, after.items]);
+  }
+  const carry = (refs: ReadonlySet<object>): Set<object> => {
+    const out = new Set<object>();
+    for (const ref of refs) {
+      const next = moved.get(ref);
+      if (next) out.add(next);
+    }
+    return out;
+  };
+  const revealed = new Map<object, number>();
+  for (const [ref, count] of state.revealed) {
+    const next = moved.get(ref);
+    if (next) revealed.set(next, count);
+  }
+  return {
+    expanded: carry(state.expanded),
+    collapsed: carry(state.collapsed),
+    autoExpandDepth: state.autoExpandDepth,
+    revealed,
+  };
+}

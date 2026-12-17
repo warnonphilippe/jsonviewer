@@ -132,3 +132,13 @@
   opacity: 0.35;
   cursor: default;
 }
+
+.edit-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.btn-icon.is-dirty {
+  color: var(--accent);
+}

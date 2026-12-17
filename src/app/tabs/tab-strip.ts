@@ -56,7 +56,8 @@ export class AppTabStrip {
     if (tab.doc.isLoading()) return `${name} — loading…`;
     const meta = tab.doc.meta();
     if (!meta) return name;
-    return `${name} — ${describeSize(meta.byteSize)} · ${describeFormat(meta)}`;
+    const unsaved = tab.doc.dirty() ? ' — unsaved changes' : '';
+    return `${name} — ${describeSize(meta.byteSize)} · ${describeFormat(meta)}${unsaved}`;
   }
 
   /** The middle button closes, as it does in a browser. */

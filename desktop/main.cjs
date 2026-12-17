@@ -3,10 +3,11 @@
  *
  * A single window that shows the production build, nothing more. The app has
  * no backend and makes no network request, so there is nothing to bridge: no
- * preload, no IPC, no Node in the page. The file picker, drag and drop,
+ * preload, no IPC, no Node in the page. The file pickers, drag and drop,
  * confirm(), the clipboard and localStorage all work exactly as in Chrome,
  * which is the engine the viewer's size limits and memory budgets were
- * measured against.
+ * measured against -- and so does the File System Access API, through which
+ * an edited file is saved back where it was opened.
  *
  * The build is served from a custom `app://` scheme rather than `file://`:
  * - `<base href="/">` resolves to the build's root, so the Angular build needs
@@ -15,7 +16,7 @@
  *   theme saved in localStorage survives a restart.
  */
 
-const { app, BrowserWindow, net, protocol, shell } = require('electron');
+const { app, BrowserWindow, dialog, net, protocol, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -54,6 +55,21 @@ function createWindow() {
   // A file dropped outside the drop zone would otherwise replace the app with
   // the raw file. The viewer never navigates, so every navigation is refused.
   win.webContents.on('will-navigate', (event) => event.preventDefault());
+
+  // A window holding unsaved changes asks before it closes. The page says so
+  // with `beforeunload`; Electron shows no dialog for it and would simply
+  // refuse to close, so the question is asked here.
+  win.webContents.on('will-prevent-unload', (event) => {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      buttons: ['Close without saving', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      message: 'Some files have unsaved changes.',
+      detail: 'Close the window and lose them?',
+    });
+    if (choice === 0) event.preventDefault();
+  });
 
   // External links belong in the default browser, not in a bare new window.
   win.webContents.setWindowOpenHandler(({ url }) => {

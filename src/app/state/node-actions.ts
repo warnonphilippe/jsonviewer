@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { ViewerStore } from './viewer.store';
 import { ToastStore } from './toast.store';
+import { EditorStore } from './editor.store';
 import { MenuItem } from '../ui/context-menu';
 import { countNodesUpTo } from '../core/flatten';
 import { describeSize } from '../core/load-json';
@@ -22,7 +23,13 @@ export type NodeActionId =
   | 'expand-subtree'
   | 'collapse'
   | 'jump'
-  | 'find-key';
+  | 'find-key'
+  | 'edit-value'
+  | 'edit-json'
+  | 'rename'
+  | 'add-child'
+  | 'duplicate'
+  | 'delete';
 
 /**
  * Everything you can do to one node.
@@ -37,6 +44,7 @@ export type NodeActionId =
 export class NodeActions {
   private readonly store = inject(ViewerStore);
   private readonly toast = inject(ToastStore);
+  private readonly editor = inject(EditorStore);
 
   /** The action list for a row, with the ones that cannot apply disabled. */
   menuFor(index: number): MenuItem[] {
@@ -46,7 +54,8 @@ export class NodeActions {
     const expanded = this.store.isExpanded(index);
 
     return [
-      { id: 'copy-path', label: 'Copy path', icon: 'copy' },
+      ...(isStructure ? [] : this.editItems(index)),
+      { id: 'copy-path', label: 'Copy path', icon: 'copy', separatorBefore: !isStructure },
       { id: 'copy-pointer', label: 'Copy JSON Pointer', icon: 'link' },
       {
         id: 'copy-subtree',
@@ -86,6 +95,45 @@ export class NodeActions {
     ];
   }
 
+  /** The editing actions, offered in the data view only. */
+  private editItems(index: number): MenuItem[] {
+    const row = this.store.rows()[index];
+    const canEdit = this.editor.canEdit(index);
+    const isContainer = !!row?.ref;
+    return [
+      {
+        id: 'edit-value',
+        label: isContainer ? 'Edit as JSON…' : 'Edit value',
+        icon: 'pencil',
+        keyHint: 'F2',
+        disabled: !canEdit,
+      },
+      ...(isContainer
+        ? []
+        : [{ id: 'edit-json', label: 'Edit as JSON…', icon: 'braces' as const, disabled: !canEdit }]),
+      {
+        id: 'rename',
+        label: 'Rename key',
+        keyHint: '⇧F2',
+        disabled: !this.editor.canRename(index),
+      },
+      {
+        id: 'add-child',
+        label: row?.kind === 'array' ? 'Add item' : 'Add field',
+        icon: 'plus',
+        disabled: !this.editor.canAddInto(index),
+      },
+      { id: 'duplicate', label: 'Duplicate', disabled: !this.editor.canRemove(index) },
+      {
+        id: 'delete',
+        label: 'Delete',
+        icon: 'trash',
+        keyHint: 'Del',
+        disabled: !this.editor.canRemove(index),
+      },
+    ];
+  }
+
   /** The accessor path of a row, for a menu heading. */
   headingFor(index: number): string | null {
     const rows = this.store.rows();
@@ -115,6 +163,24 @@ export class NodeActions {
         break;
       case 'find-key':
         this.findKey(index);
+        break;
+      case 'edit-value':
+        this.editor.editValue(index);
+        break;
+      case 'edit-json':
+        this.editor.openJson(index);
+        break;
+      case 'rename':
+        this.editor.rename(index);
+        break;
+      case 'add-child':
+        this.editor.addInto(index);
+        break;
+      case 'duplicate':
+        this.editor.duplicate(index);
+        break;
+      case 'delete':
+        this.editor.remove(index);
         break;
     }
   }

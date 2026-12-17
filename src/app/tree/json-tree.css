@@ -177,3 +177,30 @@
   background: var(--bg-hover);
   border-color: var(--border-strong);
 }
+
+/* --- editing in a row ---------------------------------------------------- */
+
+/* Inside the fixed-height row: the field never makes it taller. */
+.jv-input {
+  flex: 1 1 auto;
+  min-width: 8ch;
+  height: 20px;
+  padding: 0 4px;
+  font: inherit;
+  line-height: 18px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  outline: none;
+}
+
+.jv-input.is-key {
+  flex: 0 0 auto;
+  color: var(--key);
+}
+
+.jv-input.is-invalid {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+}

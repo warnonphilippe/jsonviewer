@@ -15,5 +15,10 @@
     ><strong>{{ rows() }}</strong> rows</span
   >
   <span class="spacer"></span>
+  @if (saving(); as label) {
+    <span class="saving">{{ label }}</span>
+  } @else if (doc.dirty()) {
+    <span class="unsaved">Unsaved changes</span>
+  }
   <span class="timings">{{ timings() }}</span>
 </footer>

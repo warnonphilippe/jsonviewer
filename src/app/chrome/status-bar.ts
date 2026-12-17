@@ -35,6 +35,11 @@ export class AppStatusBar {
   );
   protected readonly rows = computed(() => this.store.rows().length.toLocaleString());
 
+  protected readonly saving = computed(() => {
+    const progress = this.doc.saving();
+    return progress === null ? '' : `Saving… ${Math.floor(progress * 100)}%`;
+  });
+
   protected readonly timings = computed(() => {
     const meta = this.doc.meta();
     if (!meta) return '';

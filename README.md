@@ -1,8 +1,9 @@
 # JSON viewer
 
-A read-only, browser-based viewer for large JSON and NDJSON files. Built for export
-files that text editors and pretty-printers cannot navigate — the reference case
-is a **~60 MB / ~2-million-line** export containing **~1.9 million JSON nodes**.
+A browser-based viewer for large JSON and NDJSON files, which can also edit them
+and save them back where they were opened. Built for export files that text
+editors and pretty-printers cannot navigate — the reference case is a
+**~60 MB / ~2-million-line** export containing **~1.9 million JSON nodes**.
 
 Angular 22 (dev server: Vite 8, via `@angular/build:application`).
 `@angular/cdk` for virtual scrolling; no other runtime dependency.
@@ -20,7 +21,9 @@ Angular 22 (dev server: Vite 8, via `@angular/build:application`).
 ## Opening a file
 
 Drop a file anywhere in the window, or use **Open file…**. Nothing is uploaded:
-the file is read in the browser and never leaves it.
+the file is read in the browser and never leaves it. In Chrome, Edge and the
+desktop application the viewer also remembers where the file came from, so that
+**Save** can write it back there (see *Editing and saving*, below).
 
 ![The landing screen: a drop target, the three things the viewer does, and the keyboard legend](docs/images/empty.png)
 
@@ -130,9 +133,84 @@ wherever your hands are:
 | Show in structure view | The matching position in the other view |
 | Find this key | Searches for this key name everywhere else |
 
+In the data view the menu also holds the editing actions, described in
+*Editing and saving* below.
+
 Copying a subtree is refused above 200,000 nodes or 8 MB, with a message saying
 so — the clipboard cannot take it, and the check happens *before* serialising so
 you do not wait for a string that will be thrown away.
+
+## Editing and saving
+
+Values are edited where they are, in the data view. There is no raw text
+editor: a text area cannot cope with a 60 MB export, and a tree edit never
+leaves the document half-valid.
+
+| To… | Do |
+|---|---|
+| Change a value | Double-click it, or <kbd>F2</kbd>. <kbd>Enter</kbd> applies, <kbd>Esc</kbd> cancels |
+| Rename a key | Double-click it, or <kbd>Shift</kbd>+<kbd>F2</kbd>. <kbd>Tab</kbd> goes on to the value |
+| Replace an object or an array | <kbd>F2</kbd>, or **Edit as JSON…**: a dialog with the node as JSON. <kbd>Ctrl/Cmd</kbd>+<kbd>Enter</kbd> applies |
+| Add a field or an item | **Add field** / **Add item** in the row's menu; **Add to the root** in the **⋮** menu |
+| Copy a node next to itself | **Duplicate** |
+| Remove a node | <kbd>Delete</kbd>, or **Delete** in the row's menu |
+| Undo, redo | <kbd>Ctrl/Cmd</kbd>+<kbd>Z</kbd>, <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> or <kbd>Ctrl</kbd>+<kbd>Y</kbd>, or the toolbar arrows |
+| Save | <kbd>Ctrl/Cmd</kbd>+<kbd>S</kbd>, or the toolbar's save button |
+| Save under another name | <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, or **Save as…** in the **⋮** menu |
+
+What is typed in a field is read the way the field's current value suggests. A
+string field takes its text as it is, with no quotes to type. Any other field
+takes JSON: `42`, `true`, `null`, `"text"`, `[1, 2]`. A bare word there is
+refused with *Put text in double quotes*, so a value never turns into a string
+by accident. A key that already exists in the object is refused too. A string
+with line breaks opens in the JSON dialog rather than in a one-line field.
+
+The JSON dialog takes nodes up to 200,000 nodes or 8 MB, the same limits as
+**Copy subtree**. For anything larger, edit inside it.
+
+Undo goes back 500 steps, and lands the cursor on what changed. The structure
+view is not edited, but it follows: it is recomputed after an edit, and when you
+switch to it.
+
+### Where a file is saved
+
+**Save writes the file back where it was opened.** The browser asks once, the
+first time, to let the page change that file. In Chrome and Edge this works for
+files opened with the file button or dropped in the window. The desktop
+application works the same way, since it is Chromium underneath.
+
+Firefox and Safari do not let a page write to a file it was given. There, Save
+downloads the edited file under the same name, and you replace the original
+yourself. The **⋮** menu says **Download a copy** instead of **Save as…**.
+
+Saving keeps the file's own form, detected from its first 64 KB:
+
+- the indentation: two spaces, four, a tab, or none for a compact file;
+- the line endings, CRLF or LF, the byte order mark and the final newline;
+- NDJSON stays one record per line;
+- a `.gz` file stays gzip-compressed.
+
+**Save as…** can change that. A name ending in `.ndjson`, `.jsonl` or
+`.jsonlines` writes NDJSON, and a name ending in `.gz` writes gzip. The tab then
+follows the new file.
+
+The file is rewritten from the parsed values, so what `JSON.parse` does not keep
+is not kept:
+
+- `1.0` is written `1`, and `1e3` is written `1000`;
+- `\u00e9` is written `é`;
+- a hand-aligned layout becomes the file's regular indentation.
+
+An integer beyond 2^53 has already been rounded when the file was read. Such a
+number cannot be typed in, and a file that holds some asks before its first
+save.
+
+The browser writes to a temporary file and puts it in place only once it is
+complete. A save that fails, or a full disk, leaves the original as it was. A
+72 MB file saves in under a second, with its progress shown in the status bar.
+
+A tab with unsaved changes shows **●**, and the status bar says *Unsaved
+changes*. Closing that tab, the window or the browser tab asks first.
 
 ## The structure view
 
@@ -176,6 +254,13 @@ Read the numbers as:
 | <kbd>j</kbd> | Jump to the other view |
 | <kbd>Ctrl/Cmd</kbd>+<kbd>F</kbd> | Focus the search field |
 | <kbd>Shift</kbd>+<kbd>F10</kbd> or <kbd>Menu</kbd> | Open the row's action menu |
+| <kbd>F2</kbd> | Edit the value (objects and arrays open as JSON) |
+| <kbd>Shift</kbd>+<kbd>F2</kbd> | Rename the key |
+| <kbd>Delete</kbd> <kbd>Backspace</kbd> | Delete the node |
+| <kbd>Ctrl/Cmd</kbd>+<kbd>Z</kbd> | Undo |
+| <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Y</kbd> | Redo |
+| <kbd>Ctrl/Cmd</kbd>+<kbd>S</kbd> | Save to the file it was opened from |
+| <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | Save as… |
 | <kbd>←</kbd> <kbd>→</kbd> <kbd>Home</kbd> <kbd>End</kbd>, on the tab bar | Switch file |
 | <kbd>Delete</kbd>, on the tab bar | Close the file's tab |
 
@@ -183,6 +268,9 @@ Read the numbers as:
 which would only see the ~40 virtualised rows that exist in the DOM and is
 therefore actively misleading. For the same reason, copy actions are explicit
 buttons: <kbd>Cmd</kbd>+<kbd>A</kbd> in a virtualised list would copy 40 rows.
+<kbd>Ctrl/Cmd</kbd>+<kbd>S</kbd> shadows the browser's *Save page*, which would
+save the viewer rather than your file. In a text field, undo and redo act on the
+text being typed, not on the document.
 
 The tab bar is one tab stop too, and has no global shortcut on purpose:
 <kbd>Ctrl</kbd>+<kbd>W</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> and
@@ -218,10 +306,11 @@ record.
 
 ## What it deliberately does not do
 
-It is a viewer. There is no editing, no reformatting or minifying, no
-download or export, no JSONPath or jq query, no schema validation, no diff, and
-no history of files you opened — tabs are not restored after a reload. Nothing
-is persisted except your theme choice.
+It is a viewer that can edit values, not a text editor. There is no raw text
+editing, no reformatting or minifying (a save keeps the file's own layout), no
+JSONPath or jq query, no schema validation, no diff, and no history of files you
+opened — tabs, and their unsaved changes, are not restored after a reload.
+Nothing is persisted except your theme choice.
 
 ## Two formats
 
@@ -265,12 +354,14 @@ macOS's Archive Utility can refuse a perfectly valid one with *Error 79 -
 Inappropriate file type or format*: libarchive mistakes a few NDJSON lines for
 an *mtree* manifest. `gunzip` reads it; this viewer now does too.
 
-## The source file is never modified
+## When a file is written
 
-Files are read through `<input type="file">` and drag-and-drop only. There is no
-File System Access handle, no `createWritable`, and no network request anywhere
-in the application — the code has no write path at all. Nothing leaves the
-browser.
+Only when you save it. Files are read through the file picker or a drop, and
+nothing is written while you edit. Saving is the only write path, in
+`io/file-system.ts`. It goes through the File System Access handle the browser
+granted for that one file, and `createWritable`, which writes a temporary copy
+and swaps it in when complete. Without that API, saving is a download. There is
+no network request anywhere in the application, and nothing leaves the browser.
 
 ---
 
@@ -362,13 +453,17 @@ A tab bar, three bars and a tree. What is deliberate about it:
 - **A clickable breadcrumb** describes that same first readable row, or the
   cursor when there is one. It elides its middle rather than scrolling sideways.
 - **One action catalogue, three ways in.** Copy path / pointer / subtree, expand
-  a subtree, jump to the other view and find-this-key all come from
-  `state/node-actions.ts`, offered in the context bar, on row hover, and by
-  right-click. Nothing that acts on the cursor sits in the top bar, so no button
+  a subtree, jump to the other view, find-this-key and the editing actions all
+  come from `state/node-actions.ts`, offered in the context bar, on row hover,
+  and by right-click. Nothing that acts on the cursor sits in the top bar, so no button
   there spends its life disabled.
 - **Search is a field, not a drawer.** On a two-million-line export it is the
   primary tool; having to summon it before you can see whether anything matched
   is the wrong shape.
+- **An edit happens in the row.** The field that opens on <kbd>F2</kbd> is 20px
+  high, inside the 24px row, and replaces the value rather than pushing
+  anything down. The cursor never leaves the tree, so an edit is followed by the
+  next keystroke and not by a click.
 - **The 24px row is load-bearing.** `--row-height` must stay exactly equal to
   `ROW_HEIGHT` in `state/viewer.store.ts`, and a row must never wrap or gain
   vertical padding — the CDK's fixed-size strategy trusts `itemSize`, and drift
@@ -388,7 +483,7 @@ A tab bar, three bars and a tree. What is deliberate about it:
 
 ## How it works
 
-The core (`src/app/core/`) is pure and Angular-free — fourteen modules that take
+The core (`src/app/core/`) is pure and Angular-free — eighteen modules that take
 a value and return data, so they are testable without a browser. The interface
 decisions live there too: which ancestors to pin, where to scroll so a row is
 not hidden under them, where a menu fits on screen and which tab to land on
@@ -409,6 +504,19 @@ when one closes are all arithmetic, and all unit-tested without a DOM.
 - **Large containers get a "show more" row** rather than synthetic bucket nodes.
   A bucket would be a node that does not exist in the document, which every
   path, search result and keyboard move would then have to model.
+- **An edit changes the parsed value in place.** Objects keep their identity, so
+  what is expanded stays expanded. Each edit is a small record — set, rename,
+  insert or remove — that knows its own inverse (`core/edit.ts`), so undo
+  replays it backwards instead of keeping copies of the document. A rename
+  keeps the key at its place in the object. A `revision` signal tells the rows,
+  the search and the status bar that the document changed. The structure is
+  recomputed once the edits pause for 400 ms, or at once when it is shown.
+- **A save streams.** `core/serialize-json.ts` writes the document as pieces of
+  about a million characters, encoded and, for `.gz`, compressed on the way to
+  the file, so the whole text never exists at once. Subtrees of up to 50,000
+  nodes go through the engine's own `JSON.stringify` and are re-indented, which
+  is several times faster than walking them in JavaScript. It is checked
+  against `JSON.stringify` on random documents, for every indentation.
 - **Syntax errors are located by our own scanner** (`core/json-locate-error.ts`),
   because V8's `SyntaxError` message cannot be relied on: the most common form
   (`Unexpected token '}' …`) carries no position at any input size. The scanner
@@ -448,7 +556,7 @@ The underlying npm scripts remain available:
 
 ```bash
 npm start          # dev server (Vite)
-npm test           # unit tests (Vitest) — 265 tests
+npm test           # unit tests (Vitest) — 314 tests
 npm run build      # production build
 ```
 
@@ -483,7 +591,10 @@ is why the examples above map it to port **5176**.
 from the Dock or the taskbar, with no Docker, no server and no browser to
 start. It is Chromium underneath, so the size limits and memory figures above
 hold unchanged, and the page is the same build the container serves — no
-preload, no Node in the page, nothing added to the Angular code.
+preload, no Node in the page, nothing added to the Angular code. Saving
+writes back to the file opened, as in Chrome. A window with unsaved changes
+asks before it closes, which Electron does not do by itself: `main.cjs`
+handles `will-prevent-unload`.
 
 | Command | Produces |
 |---|---|

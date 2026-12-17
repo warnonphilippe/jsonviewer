@@ -1,10 +1,10 @@
 /**
- * Reading a JSON or NDJSON file, strictly read-only.
+ * Reading a JSON or NDJSON file.
  *
- * The file is obtained from an <input type="file"> or a drop event and read with
- * `file.text()`. There is no write path anywhere in this application: no File
- * System Access handle, no `createWritable`, no network request. The source file
- * cannot be modified by this code.
+ * The file is obtained from a file picker or a drop event and read with
+ * `file.text()`. Nothing here writes: a file is written only when the user saves
+ * it, by `io/file-system.ts` through the handle the browser granted for it, and
+ * no network request is made anywhere.
  *
  * Two formats are accepted. A plain JSON document, and NDJSON -- one JSON value
  * per line, the shape every export and log pipeline emits when it streams records.

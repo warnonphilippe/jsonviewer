@@ -43,3 +43,9 @@
     display: none;
   }
 }
+
+.saving,
+.unsaved {
+  color: var(--accent);
+  font-weight: 600;
+}

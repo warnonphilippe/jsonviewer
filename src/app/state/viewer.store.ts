@@ -10,13 +10,14 @@
  * `TabsStore`), so every open file keeps its own place too.
  */
 
-import { Injectable, computed, effect, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import {
   DEFAULT_LIMITS,
   FlattenLimits,
   FlattenResult,
   allContainers,
   flatten,
+  isContainer,
 } from '../core/flatten';
 import {
   EMPTY_STATE,
@@ -28,7 +29,8 @@ import {
   revealChain,
   toggle,
 } from '../core/tree-state';
-import { ITEM, flattenSchema, schemaChain } from '../core/schema';
+import { ITEM, SchemaNode, carryOverState, flattenSchema, schemaChain } from '../core/schema';
+import { Key } from '../core/edit';
 import { firstDataPath, toSchemaKeys } from '../core/schema-link';
 import {
   ancestorRows,
@@ -153,6 +155,8 @@ export class ViewerStore {
   );
 
   readonly result = computed<FlattenResult>(() => {
+    // Edits change the graph in place: the revision is what says it changed.
+    this.doc.revision();
     const limits = this.limits();
     if (this.view() === 'structure') {
       const schema = this.doc.schema();
@@ -170,6 +174,7 @@ export class ViewerStore {
 
   /** The search scan. Runs over the data document only. */
   readonly searchResult = computed<SearchResult>(() => {
+    this.doc.revision();
     const query = this.activeQuery();
     const root = this.doc.root();
     if (query === '' || root === undefined) return NO_RESULT;
@@ -234,10 +239,15 @@ export class ViewerStore {
 
   private debounce: ReturnType<typeof setTimeout> | undefined;
 
+  /** The schema the structure view's expansion state refers to, and its document. */
+  private shownSchema: { readonly loadId: number; readonly schema: SchemaNode | null } | null =
+    null;
+
   constructor() {
-    // Reset per-document view state whenever a different document is opened.
+    // Reset per-document view state whenever a different document is opened --
+    // but not when the open one is edited, even if an edit replaces its root.
     effect(() => {
-      this.doc.root();
+      this.doc.loadId();
       this.dataState.set(EMPTY_STATE);
       this.structureState.set(EMPTY_STATE);
       this.focusIndex.set(-1);
@@ -246,6 +256,62 @@ export class ViewerStore {
       this.activeQuery.set('');
       this.searchOptions.set(DEFAULT_SEARCH);
     });
+
+    // The structure view is rebuilt after edits. Showing it rebuilds it now
+    // rather than after the edits settle, so it never shows the old shape.
+    effect(() => {
+      if (this.view() === 'structure' && this.doc.schemaStale()) {
+        untracked(() => this.doc.refreshSchema());
+      }
+    });
+
+    // A rebuilt schema is all new nodes: carry what was open over to them.
+    effect(() => {
+      const schema = this.doc.schema();
+      const loadId = this.doc.loadId();
+      const shown = this.shownSchema;
+      this.shownSchema = { loadId, schema };
+      if (!schema || !shown?.schema || shown.loadId !== loadId || shown.schema === schema) return;
+      const before = shown.schema;
+      untracked(() =>
+        this.structureState.set(carryOverState(this.structureState(), before, schema)),
+      );
+    });
+  }
+
+  /**
+   * Show the data node at `keys`: open its ancestors (and reveal it past a
+   * "show more" row if need be), put the cursor on it and scroll it into view.
+   * Returns its row index, or -1. Used after an edit, to land where it happened.
+   */
+  revealKeys(keys: readonly Key[]): number {
+    const root = this.doc.root();
+    if (root === undefined) return -1;
+    this.view.set('data');
+    if (!isContainer(root)) {
+      this.goToRow(0);
+      return this.rows().length > 0 ? 0 : -1;
+    }
+
+    let state = this.dataState();
+    let value: unknown = root;
+    const chain: object[] = [];
+    for (const key of keys) {
+      if (!isContainer(value)) return -1;
+      chain.push(value);
+      const position = Array.isArray(value) ? Number(key) : Object.keys(value).indexOf(String(key));
+      const shown = state.revealed.get(value) ?? this.limits().defaultReveal;
+      if (position >= shown) state = reveal(state, value, position + 1);
+      value = (value as Record<Key, unknown>)[key];
+    }
+    this.dataState.set(revealChain(state, chain));
+
+    const index = keys.length === 0 ? 0 : findRowByKeys(this.rows(), keys);
+    if (index >= 0 && index < this.rows().length) {
+      this.focusIndex.set(index);
+      this.requestScroll(index);
+    }
+    return index;
   }
 
   // --- navigation ---------------------------------------------------------
@@ -408,6 +474,7 @@ export class ViewerStore {
   /** From a data row, reveal and focus the matching structure row. */
   showInStructureView(index: number): number {
     const rows = this.rows();
+    this.doc.refreshSchema();
     const schema = this.doc.schema();
     if (this.view() !== 'data' || !rows[index] || !schema) return -1;
 

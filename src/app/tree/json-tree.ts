@@ -1,5 +1,6 @@
 import { CdkVirtualScrollViewport, ScrollingModule } from '@angular/cdk/scrolling';
 import {
+  ApplicationRef,
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
@@ -18,7 +19,10 @@ import { scrollTargetFor } from '../core/scroll-plan';
 import { ROW_HEIGHT, ViewerStore } from '../state/viewer.store';
 import { JsonDocumentStore } from '../state/json-document.store';
 import { NodeActions } from '../state/node-actions';
+import { EditorStore } from '../state/editor.store';
+import { ToastStore } from '../state/toast.store';
 import { AppIcon } from '../ui/icon';
+import { FocusOnInit } from '../ui/focus-on-init';
 
 /**
  * Keeps one tree's row ids apart from another's. Every tab has a tree, and the
@@ -60,7 +64,7 @@ export interface RowMenuRequest {
  */
 @Component({
   selector: 'app-json-tree',
-  imports: [ScrollingModule, AppIcon],
+  imports: [ScrollingModule, AppIcon, FocusOnInit],
   templateUrl: './json-tree.html',
   styleUrl: './json-tree.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -69,6 +73,9 @@ export class JsonTree {
   protected readonly store = inject(ViewerStore);
   protected readonly doc = inject(JsonDocumentStore);
   protected readonly actions = inject(NodeActions);
+  protected readonly editor = inject(EditorStore);
+  private readonly toast = inject(ToastStore);
+  private readonly appRef = inject(ApplicationRef);
 
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly viewport = viewChild<CdkVirtualScrollViewport>('viewport');
@@ -245,6 +252,98 @@ export class JsonTree {
     return 8 + row.depth * 14;
   }
 
+  // --- editing in a row -----------------------------------------------------
+
+  /** A key field grows with what is typed, so the badge and value stay beside it. */
+  protected inputWidth(text: string, min: number): number {
+    return Math.min(60, Math.max(min, text.length + 2));
+  }
+
+  protected valueHint(row: Row): string {
+    return typeof row.value === 'string'
+      ? 'Enter to apply, Esc to cancel. The text is taken as typed, without quotes.'
+      : 'Enter to apply, Esc to cancel. Type JSON: 42, true, null, or "text" in quotes.';
+  }
+
+  protected onDraft(event: Event, index: number, field: 'key' | 'value'): void {
+    this.editor.setDraft(index, field, (event.target as HTMLInputElement).value);
+  }
+
+  protected onInlineKeydown(event: KeyboardEvent, index: number, field: 'key' | 'value'): void {
+    // What the field holds is what is applied, whatever reached the draft.
+    this.editor.setDraft(index, field, (event.target as HTMLInputElement).value);
+    // Shortcuts with a modifier go on to the window: Ctrl/Cmd+S saves, and
+    // applies the field first. Everything else stays in the field -- the tree
+    // would otherwise take the arrows and the letters as navigation.
+    if (!event.ctrlKey && !event.metaKey) event.stopPropagation();
+    switch (event.key) {
+      case 'Enter':
+        event.preventDefault();
+        if (this.commitOrSay()) this.focus();
+        break;
+      case 'Escape':
+        event.preventDefault();
+        this.editor.cancelInline();
+        this.focus();
+        break;
+      case 'Tab': {
+        // From a key, Tab goes on to its value: the way a new field is filled in.
+        event.preventDefault();
+        if (!this.commitOrSay()) break;
+        if (field === 'key' && !event.shiftKey) this.startEdit(() => this.editor.editValue(index));
+        else this.focus();
+        break;
+      }
+    }
+  }
+
+  /**
+   * Leaving the field applies it; what cannot be applied is dropped, and said.
+   * Only for the edit this field was opened for: after Tab from a key, the
+   * key's field blurs while its value's is already open.
+   */
+  protected onInlineBlur(index: number, field: 'key' | 'value'): void {
+    const editing = this.editor.inline();
+    if (!editing || editing.index !== index || editing.field !== field) return;
+    if (!this.editor.commitInline()) {
+      const reason = this.editor.inline()?.error;
+      this.editor.cancelInline();
+      if (reason) this.toast.show(`Not changed: ${reason}`);
+    }
+  }
+
+  /**
+   * Start an edit from a key press or a double-click, and render at once:
+   * the field then exists, focused, before the next key arrives. Left to the
+   * next frame, the first characters of a quick typist would land on the tree
+   * and be lost.
+   */
+  private startEdit(start: () => void): void {
+    start();
+    this.appRef.tick();
+  }
+
+  private commitOrSay(): boolean {
+    if (this.editor.commitInline()) return true;
+    const reason = this.editor.inline()?.error;
+    if (reason) this.toast.show(reason);
+    return false;
+  }
+
+  protected onKeyDblClick(event: MouseEvent, index: number): void {
+    if (!this.editor.enabled()) return;
+    event.stopPropagation();
+    this.startEdit(() =>
+      this.editor.canRename(index) ? this.editor.rename(index) : this.editor.editValue(index),
+    );
+  }
+
+  protected onValueDblClick(event: MouseEvent, index: number): void {
+    if (!this.editor.enabled()) return;
+    event.stopPropagation();
+    this.startEdit(() => this.editor.editValue(index));
+  }
+
   // --- pointer ------------------------------------------------------------
 
   protected onRowClick(index: number, row: Row): void {
@@ -384,6 +483,17 @@ export class JsonTree {
         // The store publishes a scroll target; afterRenderEffect acts on it.
         if (this.store.view() === 'data') this.store.showInStructureView(index);
         else this.store.showInDataView(index);
+        break;
+      case 'F2':
+        if (!this.editor.canEdit(index)) return;
+        this.startEdit(() =>
+          event.shiftKey ? this.editor.rename(index) : this.editor.editValue(index),
+        );
+        break;
+      case 'Delete':
+      case 'Backspace':
+        if (!this.editor.canRemove(index)) return;
+        this.editor.remove(index);
         break;
       case 'ContextMenu':
         this.openMenuForFocus(index);

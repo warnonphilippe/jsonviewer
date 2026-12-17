@@ -13,3 +13,7 @@ export * from './sticky';
 export * from './scroll-plan';
 export * from './place-menu';
 export * from './tab-order';
+export * from './edit';
+export * from './history';
+export * from './text-style';
+export * from './serialize-json';

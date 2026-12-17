@@ -27,6 +27,9 @@
             <app-icon name="file" [size]="12" />
           }
           <span class="tab-name">{{ nameOf(tab) }}</span>
+          @if (tab.doc.dirty()) {
+            <span class="tab-dirty" aria-label="unsaved changes">&#9679;</span>
+          }
         </button>
         <button
           type="button"

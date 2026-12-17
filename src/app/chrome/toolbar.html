@@ -5,21 +5,72 @@
     <span class="wordmark">JSON viewer</span>
   }
 
-  <label
-    class="open-button"
-    [class.is-compact]="doc.hasDocument()"
-    [attr.title]="doc.hasDocument() ? 'Open files in new tabs' : null"
-  >
-    <input type="file" multiple [attr.accept]="accept" (change)="onFileInput($event)" />
-    @if (doc.hasDocument()) {
-      <app-icon name="file" [size]="13" />
-      <span class="sr-only">Open files in new tabs</span>
-    } @else {
-      Open file&hellip;
-    }
-  </label>
+  @if (picker) {
+    <button
+      type="button"
+      class="open-button"
+      [class.is-compact]="doc.hasDocument()"
+      [attr.title]="doc.hasDocument() ? 'Open files in new tabs' : null"
+      (click)="pickFiles()"
+    >
+      @if (doc.hasDocument()) {
+        <app-icon name="file" [size]="13" />
+        <span class="sr-only">Open files in new tabs</span>
+      } @else {
+        Open file&hellip;
+      }
+    </button>
+  } @else {
+    <label
+      class="open-button"
+      [class.is-compact]="doc.hasDocument()"
+      [attr.title]="doc.hasDocument() ? 'Open files in new tabs' : null"
+    >
+      <input type="file" multiple [attr.accept]="accept" (change)="onFileInput($event)" />
+      @if (doc.hasDocument()) {
+        <app-icon name="file" [size]="13" />
+        <span class="sr-only">Open files in new tabs</span>
+      } @else {
+        Open file&hellip;
+      }
+    </label>
+  }
 
   @if (doc.hasDocument()) {
+    <div class="edit-group">
+      <button
+        type="button"
+        class="btn-icon"
+        [class.is-dirty]="doc.dirty()"
+        [title]="saveTitle()"
+        aria-label="Save"
+        [disabled]="!doc.dirty() || busy()"
+        (click)="save()"
+      >
+        <app-icon name="save" />
+      </button>
+      <button
+        type="button"
+        class="btn-icon"
+        title="Undo (Ctrl/Cmd+Z)"
+        aria-label="Undo"
+        [disabled]="!doc.canUndo() || busy()"
+        (click)="editor.undo()"
+      >
+        <app-icon name="undo" />
+      </button>
+      <button
+        type="button"
+        class="btn-icon"
+        title="Redo (Ctrl/Cmd+Shift+Z)"
+        aria-label="Redo"
+        [disabled]="!doc.canRedo() || busy()"
+        (click)="editor.redo()"
+      >
+        <app-icon name="redo" />
+      </button>
+    </div>
+
     <div class="seg" role="tablist" aria-label="View">
       <button
         type="button"

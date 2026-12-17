@@ -29,10 +29,16 @@ export type IconName =
   | 'monitor'
   | 'moon'
   | 'more'
+  | 'pencil'
+  | 'plus'
+  | 'redo'
+  | 'save'
   | 'search'
   | 'shield'
   | 'sun'
   | 'swap'
+  | 'trash'
+  | 'undo'
   | 'warning';
 
 @Component({
@@ -118,6 +124,23 @@ export type IconName =
           <circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none" />
           <circle cx="8" cy="12.6" r="1.2" fill="currentColor" stroke="none" />
         }
+        @case ('pencil') {
+          <path d="M10.6 2.6a1.6 1.6 0 0 1 2.3 0l.5.5a1.6 1.6 0 0 1 0 2.3L6 12.8l-3.3.8.8-3.3z" />
+          <path d="M9.4 3.8l2.8 2.8" />
+        }
+        @case ('plus') {
+          <path d="M8 3v10M3 8h10" />
+        }
+        @case ('redo') {
+          <path d="M13 6.2H6.2a3.6 3.6 0 0 0 0 7.2h2.6" />
+          <path d="M10.4 3.4L13.2 6.2 10.4 9" />
+        }
+        @case ('save') {
+          <path
+            d="M3.6 2.2h7.1l3.1 3.1v7.1a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V3.6a1.4 1.4 0 0 1 1.4-1.4z"
+          />
+          <path d="M5 2.2v3h5v-3M4.8 13.8V9.6h6.4v4.2" />
+        }
         @case ('search') {
           <circle cx="7.1" cy="7.1" r="4.9" />
           <path d="M10.7 10.7L14.3 14.3" />
@@ -134,6 +157,14 @@ export type IconName =
         }
         @case ('swap') {
           <path d="M2.3 5.5h9.4L9.2 3M13.7 10.5H4.3L6.8 13" />
+        }
+        @case ('trash') {
+          <path d="M2.6 4.2h10.8M6.2 4.2V2.6h3.6v1.6" />
+          <path d="M3.9 4.2l.7 8.6a1.4 1.4 0 0 0 1.4 1.3h4a1.4 1.4 0 0 0 1.4-1.3l.7-8.6M6.6 6.9v4.4M9.4 6.9v4.4" />
+        }
+        @case ('undo') {
+          <path d="M3 6.2h6.8a3.6 3.6 0 0 1 0 7.2H7.2" />
+          <path d="M5.6 3.4L2.8 6.2 5.6 9" />
         }
         @case ('warning') {
           <path d="M8 2.2l6 10.4H2z" />

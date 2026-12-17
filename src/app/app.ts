@@ -13,6 +13,7 @@ import { AppIcon } from './ui/icon';
 import { TabsStore } from './state/tabs.store';
 import { ShellStore } from './state/shell.store';
 import { ToastStore } from './state/toast.store';
+import { filesFromDrop } from './io/file-system';
 
 /**
  * The shell.
@@ -67,8 +68,22 @@ export class App {
   protected onDrop(event: DragEvent): void {
     event.preventDefault();
     this.dragging.set(false);
-    const files = Array.from(event.dataTransfer?.files ?? []);
-    if (files.length > 0) this.tabs.open(files);
+    // Read during the event: the browser empties the drop once it returns.
+    void filesFromDrop(event.dataTransfer).then((files) => {
+      if (files.length > 0) this.tabs.open(files);
+    });
+  }
+
+  /**
+   * Leaving with unsaved changes asks first. The browser words the question
+   * itself; the desktop application asks its own (see desktop/main.cjs).
+   */
+  @HostListener('window:beforeunload', ['$event'])
+  protected onBeforeUnload(event: BeforeUnloadEvent): void {
+    if (!this.tabs.anyDirty()) return;
+    event.preventDefault();
+    // Still required by some browsers to show the prompt.
+    event.returnValue = '';
   }
 
   // --- global shortcuts ---------------------------------------------------
