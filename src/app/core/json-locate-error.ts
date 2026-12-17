@@ -75,14 +75,25 @@ function isDigit(c: number): boolean {
   return c >= C.Zero && c <= C.Nine;
 }
 
-/** Line and column of an offset, plus a caret frame of surrounding lines. */
-export function describeOffset(text: string, offset: number, context = 2): {
+/**
+ * Line and column of an offset, plus a caret frame of surrounding lines.
+ *
+ * `firstLine` numbers the line `text` starts on, for a piece of a larger
+ * document -- the window a streamed read still holds. Lines and the frame's
+ * gutter count from it; the column stays relative to `text`.
+ */
+export function describeOffset(
+  text: string,
+  offset: number,
+  context = 2,
+  firstLine = 1,
+): {
   line: number;
   column: number;
   frame: string;
 } {
   const clamped = Math.max(0, Math.min(offset, text.length));
-  let line = 1;
+  let line = firstLine;
   let lineStart = 0;
   for (let i = 0; i < clamped; i++) {
     if (text.charCodeAt(i) === C.LF) {

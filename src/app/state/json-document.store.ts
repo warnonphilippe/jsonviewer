@@ -35,6 +35,8 @@ export interface DocumentMeta {
   readonly charSize: number;
   /** The file was gzip-compressed and has been decompressed to be read. */
   readonly compressed: boolean;
+  /** It was too large to read whole, and was read a piece at a time. */
+  readonly streamed: boolean;
   readonly nodeCount: number;
   readonly schemaNodeCount: number;
   readonly readMs: number;
@@ -60,12 +62,15 @@ export class JsonDocumentStore {
   private readonly _schema = signal<SchemaNode | null>(null);
   private readonly _meta = signal<DocumentMeta | null>(null);
   private readonly _error = signal<LoadError | null>(null);
+  private readonly _progress = signal<number | null>(null);
 
   readonly phase = this._phase.asReadonly();
   readonly root = this._root.asReadonly();
   readonly schema = this._schema.asReadonly();
   readonly meta = this._meta.asReadonly();
   readonly error = this._error.asReadonly();
+  /** Fraction read, 0 to 1, while a large file streams in; null otherwise. */
+  readonly progress = this._progress.asReadonly();
 
   /** Set as soon as a load starts, so a tab is named while it loads or fails. */
   readonly fileName = this._fileName.asReadonly();
@@ -86,6 +91,9 @@ export class JsonDocumentStore {
    */
   private generation = 0;
 
+  /** Stops the streamed read in flight, if any, when it is overtaken. */
+  private reading: AbortController | null = null;
+
   constructor() {
     // Closing the tab destroys its injector; release the graph with it.
     inject(DestroyRef).onDestroy(() => this.close());
@@ -103,8 +111,17 @@ export class JsonDocumentStore {
     await nextPaint();
     if (generation !== this.generation) return;
 
-    const outcome = await loadJsonFile(file);
+    const reading = new AbortController();
+    this.reading = reading;
+    const outcome = await loadJsonFile(file, {
+      signal: reading.signal,
+      onProgress: (fraction) => {
+        if (generation === this.generation) this._progress.set(fraction);
+      },
+    });
+    if (this.reading === reading) this.reading = null;
     if (generation !== this.generation) return;
+    this._progress.set(null);
     if (!outcome.ok) {
       this._error.set(outcome.error);
       this._phase.set('error');
@@ -128,6 +145,7 @@ export class JsonDocumentStore {
       byteSize: file.size,
       charSize: outcome.charSize,
       compressed: outcome.compressed,
+      streamed: outcome.streamed,
       nodeCount: countNodes(outcome.value),
       schemaNodeCount: allSchemaNodes(schema).size,
       readMs: outcome.timings.readMs,
@@ -140,6 +158,9 @@ export class JsonDocumentStore {
   /** Release the document, so its memory can be reclaimed. */
   close(): void {
     this.generation++;
+    this.reading?.abort();
+    this.reading = null;
+    this._progress.set(null);
     this._fileName.set('');
     this._root.set(undefined);
     this._schema.set(null);

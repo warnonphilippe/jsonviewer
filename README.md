@@ -26,9 +26,10 @@ the file is read in the browser and never leaves it.
 
 `.json`, `.ndjson`, `.jsonl` and `.jsonlines` all open, and so do their
 gzip-compressed forms (`chunk-00001.ndjson.gz`): there is no need to decompress
-them first. A file over ~512 MB is refused up front rather than failing halfway
-(see *Two hard limits*, below), and one over 200 MB asks before it commits the
-memory.
+them first. A file over 128 MB is read a few MB at a time, which is how one
+past the ~512 MB a browser can hold as text still opens (see *Large files*,
+below); a 650 MB export opens in about 4 seconds, with its progress shown. One
+over 200 MB asks before it commits the memory.
 
 ## Several files at once
 
@@ -255,8 +256,9 @@ size on disk.
   as empty, not as invalid JSON.
 - A truncated or damaged one is reported as such.
 - The 200 MB warning is based on the size **on disk**, the only one known
-  before reading. A compressed file can hold ten times that once inflated; the
-  ~512 MB limit is then checked on the decompressed text.
+  before reading. A compressed file can hold ten times that once inflated.
+- Whether it is streamed depends on its **decompressed** size, which gzip
+  records in its last four bytes: a 60 MB `.gz` holding 650 MB of JSON streams.
 
 Why this matters: opened as text, a gzip file fails at line 1, column 1. And
 macOS's Archive Utility can refuse a perfectly valid one with *Error 79 -
@@ -292,19 +294,57 @@ Because the whole load blocks for roughly 115 ms, there is **no Web Worker**: a
 permanent complexity to hide a delay nobody can perceive, and `structuredClone`
 of the parsed graph alone costs more than parsing it again.
 
-## Two hard limits worth knowing
+## Large files
 
-1. **~512 MB of text.** A JS engine cannot hold a string longer than 536,870,888
-   characters, so a larger file cannot be decoded at all — in a worker or
-   anywhere else. Files above it are refused up front with a clear message
-   instead of failing with a `RangeError`. A gzip file is checked again once
-   decompressed, since only then is its text length known.
-2. **Browsers clamp element height** (~33.5M px in Chromium/WebKit, ~17.9M px in
-   Gecko). A fixed-size virtual scroller's spacer *is* one very tall element, and
-   past the clamp the viewport silently cannot reach its own bottom — rows exist
-   but are unreachable and nothing throws. The limit is therefore measured at
-   runtime (`core/scroll-limits.ts`) and converted into a row cap; hitting it
-   shows a banner rather than losing rows quietly.
+A JS engine cannot hold a string longer than 536,870,888 characters, so
+`file.text()` followed by `JSON.parse` stops at ~512 MB — in a worker or
+anywhere else. Text over 128 MB is therefore never held whole
+(`core/stream-json.ts`):
+
+- The file is read **4 MB at a time** (inflated on the way, for gzip) and
+  decoded piece by piece.
+- A light scanner finds where members begin and end — it follows brackets and
+  strings, nothing else — and hands **runs of ~512 K characters of members** to
+  the engine's own `JSON.parse`, which still validates and builds every value.
+- A member still open after 4 MB is **built in place** instead, run by run, at
+  whatever depth: a root array of a million records, an object wrapping one
+  huge table, or tables nested deeper all stream the same way.
+- A syntax error keeps its **real line and column** in the whole file: the
+  parser counts the lines it lets go of. Location and wording are those of the
+  whole-file locator, checked against it on thousands of random broken
+  documents.
+- NDJSON streams line by line. The JSON-or-NDJSON fallback works as it does
+  for a file read whole, as a second pass over the file.
+
+Below 128 MB the file is still read whole: that is about twice as fast, and
+memory is not the issue there. Above it, streaming also spares the transient
+string — twice the file's size once one character above U+00FF appears.
+
+Measured in Chromium on a 650 MB synthetic export (12 tables, ~1 million
+records, 20.5 million nodes):
+
+| Operation | Measured |
+|---|---|
+| Read and decode | ~0.8 s |
+| Parse (scan + `JSON.parse` of the runs) | ~1.7 s |
+| Structure inference | ~0.45 s |
+| JS heap once open | ~950 MB |
+| A syntax error 70% into a 236 MB file | found in ~0.7 s |
+
+The page stays responsive while it reads: progress is painted every 100 ms,
+and closing the tab stops the read. There is no hard ceiling any more; what
+remains is the heap. The warning estimates 1.5× the file's size for a streamed
+file (3× for one read whole), and a document whose graph does not fit in the
+browser's heap — several GB of JSON — will still exhaust it.
+
+## A hard limit worth knowing
+
+**Browsers clamp element height** (~33.5M px in Chromium/WebKit, ~17.9M px in
+Gecko). A fixed-size virtual scroller's spacer *is* one very tall element, and
+past the clamp the viewport silently cannot reach its own bottom — rows exist
+but are unreachable and nothing throws. The limit is therefore measured at
+runtime (`core/scroll-limits.ts`) and converted into a row cap; hitting it
+shows a banner rather than losing rows quietly.
 
 ## The interface
 
@@ -408,7 +448,7 @@ The underlying npm scripts remain available:
 
 ```bash
 npm start          # dev server (Vite)
-npm test           # unit tests (Vitest) — 235 tests
+npm test           # unit tests (Vitest) — 265 tests
 npm run build      # production build
 ```
 

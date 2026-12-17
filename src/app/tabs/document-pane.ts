@@ -75,8 +75,10 @@ export class DocumentPane {
 
   protected readonly phaseLabel = computed(() => {
     switch (this.doc.phase()) {
-      case 'reading':
-        return 'Reading file…';
+      case 'reading': {
+        const progress = this.doc.progress();
+        return progress === null ? 'Reading file…' : `Reading file… ${Math.floor(progress * 100)}%`;
+      }
       case 'parsing':
         return 'Parsing JSON…';
       case 'analyzing':

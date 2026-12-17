@@ -11,7 +11,7 @@ import {
 import { JsonDocumentStore } from './json-document.store';
 import { ViewerStore } from './viewer.store';
 import { NodeActions } from './node-actions';
-import { describeSize, needsSizeWarning } from '../core/load-json';
+import { describeSize, estimatedMemory, needsSizeWarning } from '../core/load-json';
 import { activeAfterClose } from '../core/tab-order';
 
 /** The id of the tab an injector belongs to. Provided in each tab's scope. */
@@ -160,7 +160,7 @@ export class TabsStore {
           openBytes > 0 ? `, on top of the ${describeSize(openBytes)} of files already open` : '';
         const proceed = confirm(
           `${file.name} is ${describeSize(file.size)}. Opening it may use around ` +
-            `${describeSize(file.size * 3)} of memory${already}. Continue?`,
+            `${describeSize(estimatedMemory(file))} of memory${already}. Continue?`,
         );
         if (!proceed) return false;
       }

@@ -1,7 +1,9 @@
 import {
   MAX_TEXT_LENGTH,
   SOFT_WARN_BYTES,
+  STREAM_ABOVE_BYTES,
   describeSize,
+  estimatedMemory,
   isGzip,
   isNdjsonName,
   loadJsonFile,
@@ -248,14 +250,9 @@ describe('preflight', () => {
     expect(preflight(fakeFile(0))?.kind).toBe('empty');
   });
 
-  it('rejects a file past the engine string limit, before reading it', () => {
-    const err = preflight(fakeFile(MAX_TEXT_LENGTH + 1));
-    expect(err?.kind).toBe('too-large');
-    expect(err?.message).toContain('512 MB');
-  });
-
-  it('accepts a file exactly at the limit', () => {
-    expect(preflight(fakeFile(MAX_TEXT_LENGTH))).toBeNull();
+  it('accepts a file past the engine string limit, which is streamed', () => {
+    expect(preflight(fakeFile(MAX_TEXT_LENGTH + 1))).toBeNull();
+    expect(preflight(fakeFile(681_331_436))).toBeNull();
   });
 
   it('accepts the reference file size', () => {
@@ -278,6 +275,17 @@ describe('needsSizeWarning', () => {
 
   it('warns about a small file when the open ones are already past the threshold', () => {
     expect(needsSizeWarning(fakeFile(1), SOFT_WARN_BYTES)).toBe(true);
+  });
+});
+
+describe('estimatedMemory', () => {
+  it('counts the transient text for a file read whole', () => {
+    expect(estimatedMemory(fakeFile(100))).toBe(300);
+  });
+
+  it('counts only the graph for a streamed one', () => {
+    const size = STREAM_ABOVE_BYTES + 1;
+    expect(estimatedMemory(fakeFile(size))).toBeLessThan(size * 2);
   });
 });
 

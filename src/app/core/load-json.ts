@@ -19,16 +19,35 @@
  * Memory rule: the decoded text is never stored anywhere. It lives in a local,
  * is parsed, and falls out of scope. Retaining it would permanently add ~107MB
  * for the reference file -- more than the parsed graph itself, which is ~38MB.
+ *
+ * Above `STREAM_ABOVE_BYTES` the text is not even held whole for a moment: it
+ * is read and parsed a few MB at a time (see `stream-json.ts`). That is the only
+ * way past the engine's ~512 MB string limit, and it keeps a 300 MB file from
+ * needing 600 MB of transient text on top of its graph. Smaller files are read
+ * whole, which is about twice as fast.
  */
 
 import { JsonErrorLocation, describeOffset, locateJsonError } from './json-locate-error';
+import {
+  ReadFailure,
+  StreamResult,
+  parseJsonStream,
+  parseNdjsonStream,
+  readTextChunks,
+} from './stream-json';
 
 /**
  * V8 cannot represent a string longer than this, so a file above it cannot be
- * decoded at all -- in a worker or anywhere else. Checked before reading so the
- * user gets a message instead of a RangeError.
+ * decoded in one piece -- in a worker or anywhere else. Such a file is streamed.
  */
 export const MAX_TEXT_LENGTH = 536_870_888;
+
+/**
+ * Text larger than this is streamed rather than read whole. Well under the
+ * engine limit: between the two, streaming spares the transient string, which
+ * is twice the file's size once a single character above U+00FF appears.
+ */
+export const STREAM_ABOVE_BYTES = 128 * 1024 * 1024;
 
 /** Above this, warn before committing to the load. */
 export const SOFT_WARN_BYTES = 200 * 1024 * 1024;
@@ -38,7 +57,7 @@ export const ACCEPTED_TYPES =
   '.json,.ndjson,.jsonl,.jsonlines,.gz,' +
   'application/json,text/json,application/x-ndjson,application/gzip';
 
-export type LoadErrorKind = 'empty' | 'too-large' | 'syntax' | 'read-failed' | 'out-of-memory';
+export type LoadErrorKind = 'empty' | 'syntax' | 'read-failed' | 'out-of-memory' | 'cancelled';
 
 /** How the document was read. NDJSON documents are exposed as an array. */
 export type DocumentFormat = 'json' | 'ndjson';
@@ -91,6 +110,15 @@ export interface LoadTimings {
   readonly parseMs: number;
 }
 
+export interface LoadOptions {
+  /** Fraction of the file read so far, from 0 to 1. Reported for a streamed read. */
+  readonly onProgress?: (fraction: number) => void;
+  /** Stops a streamed read between two pieces; the outcome is then `cancelled`. */
+  readonly signal?: AbortSignal;
+  /** For tests: stream text larger than this. Defaults to `STREAM_ABOVE_BYTES`. */
+  readonly streamAbove?: number;
+}
+
 export type ParseOutcome =
   | {
       readonly ok: true;
@@ -112,6 +140,8 @@ export type LoadOutcome =
       readonly charSize: number;
       /** The file was gzip-compressed and has been decompressed. */
       readonly compressed: boolean;
+      /** It was read a piece at a time, never held whole. */
+      readonly streamed: boolean;
       readonly timings: LoadTimings;
     }
   | { readonly ok: false; readonly error: LoadError };
@@ -180,6 +210,23 @@ export function parseJsonText(text: string): ParseOutcome {
       },
     };
   }
+}
+
+/** The message for a syntax error, worded as the existing parsers word it. */
+function syntaxError(
+  format: DocumentFormat,
+  location: JsonErrorLocation | undefined,
+  detail?: string,
+): LoadError {
+  const name = format === 'ndjson' ? 'NDJSON' : 'JSON';
+  return {
+    kind: 'syntax',
+    message: location
+      ? `Invalid ${name} at line ${location.line.toLocaleString()}, column ${location.column.toLocaleString()} \u2014 expected ${location.expected}.`
+      : `This file is not valid ${name}.`,
+    location,
+    detail,
+  };
 }
 
 const CR = 13;
@@ -352,18 +399,13 @@ export function parseDocumentText(text: string, preferNdjson = false): ParseOutc
   return json;
 }
 
-/** Check a file before reading it, so hopeless loads fail as a message. */
+/**
+ * Check a file before reading it, so hopeless loads fail as a message. Size
+ * alone no longer refuses one: what does not fit in a string is streamed.
+ */
 export function preflight(file: File): LoadError | null {
   if (file.size === 0) {
     return { kind: 'empty', message: 'This file is empty.' };
-  }
-  if (file.size > MAX_TEXT_LENGTH) {
-    return {
-      kind: 'too-large',
-      message:
-        `This file is ${formatBytes(file.size)}. A browser cannot hold more than ` +
-        `about 512 MB of text in a single string, so it cannot be opened here.`,
-    };
   }
   return null;
 }
@@ -398,15 +440,6 @@ export function nextPaint(): Promise<void> {
 /** Why reading failed, worded for a plain or a gzip file. */
 function readError(cause: unknown, compressed: boolean): LoadError {
   const detail = cause instanceof Error ? cause.message : String(cause);
-  if (compressed && cause instanceof RangeError) {
-    return {
-      kind: 'too-large',
-      message:
-        'Decompressed, this file holds more than about 512 MB of text. A browser ' +
-        'cannot hold that in a single string, so it cannot be opened here.',
-      detail,
-    };
-  }
   if (compressed) {
     return {
       kind: 'read-failed',
@@ -429,17 +462,23 @@ function readError(cause: unknown, compressed: boolean): LoadError {
  *
  * The name only chooses which format is tried first: the content decides.
  */
-export async function loadJsonFile(file: File): Promise<LoadOutcome> {
+export async function loadJsonFile(file: File, options: LoadOptions = {}): Promise<LoadOutcome> {
   const failed = preflight(file);
   if (failed) return { ok: false, error: failed };
 
+  const streamAbove = options.streamAbove ?? STREAM_ABOVE_BYTES;
   const readStarted = performance.now();
   let text: string;
   let compressed = false;
   try {
     compressed = isGzip(new Uint8Array(await file.slice(0, 2).arrayBuffer()));
+    const textSize = compressed ? Math.max(file.size, await inflatedSize(file)) : file.size;
+    if (textSize > streamAbove) return loadStreamed(file, compressed, options);
     text = compressed ? await gunzipText(await file.arrayBuffer()) : await file.text();
   } catch (cause) {
+    // The size a gzip file records can be wrong -- several concatenated
+    // members record only the last one's. Text too long for a string streams.
+    if (compressed && cause instanceof RangeError) return loadStreamed(file, true, options);
     return { ok: false, error: readError(cause, compressed) };
   }
   const readMs = performance.now() - readStarted;
@@ -471,6 +510,127 @@ export async function loadJsonFile(file: File): Promise<LoadOutcome> {
     recordCount: parsed.recordCount,
     charSize,
     compressed,
+    streamed: false,
     timings: { readMs, parseMs: parsed.parseMs },
   };
+}
+
+/**
+ * The uncompressed size a gzip file records in its last four bytes (RFC 1952's
+ * ISIZE). Modulo 4 GiB, and only the last member's when several were
+ * concatenated: a hint, which is why the whole-text path still falls back.
+ */
+async function inflatedSize(file: Blob): Promise<number> {
+  if (file.size < 18) return 0;
+  const tail = await file.slice(file.size - 4).arrayBuffer();
+  return new DataView(tail).getUint32(0, true);
+}
+
+/** Yield to the page at most this often during a streamed read... */
+const PAINT_EVERY_MS = 100;
+
+/** ...and for no longer than this: about two frames. */
+const PAINT_WAIT_MS = 30;
+
+/** Heap per byte of file, for a streamed read: the graph plus the structure view. */
+const STREAMED_MEMORY_FACTOR = 1.5;
+
+/**
+ * Read and parse a file a few MB at a time. The format fallback is the one
+ * `parseDocumentText` applies, run as a second pass over the file: only when
+ * the first one failed, and the second is kept only if it succeeds.
+ */
+async function loadStreamed(file: File, compressed: boolean, options: LoadOptions): Promise<LoadOutcome> {
+  const started = performance.now();
+  const { onProgress, signal } = options;
+  let read = 0;
+  let lastPaint = performance.now();
+
+  // Between pieces: stop if the tab was closed, and now and then let the page
+  // paint the progress. Never wait long for that frame: a hidden page gets
+  // none, and a page in a hidden or covered window can call itself visible
+  // while frames come once a second -- which made a 650 MB read take 13 s
+  // instead of 3.
+  const breathe = async (): Promise<void> => {
+    if (signal?.aborted) throw signal.reason;
+    if (performance.now() - lastPaint < PAINT_EVERY_MS) return;
+    onProgress?.(Math.min(1, read / file.size));
+    if (typeof document === 'undefined' || !document.hidden) {
+      await Promise.race([nextPaint(), new Promise((resolve) => setTimeout(resolve, PAINT_WAIT_MS))]);
+    }
+    lastPaint = performance.now();
+  };
+
+  const attempt = (format: DocumentFormat): Promise<StreamResult> => {
+    read = 0;
+    const chunks = readTextChunks(file, { gzip: compressed, onBytes: (bytes) => (read = bytes) });
+    return format === 'ndjson'
+      ? parseNdjsonStream(chunks, { breathe })
+      : parseJsonStream(chunks, { breathe });
+  };
+
+  const announced: DocumentFormat = isNdjsonName(file.name) ? 'ndjson' : 'json';
+  let format = announced;
+  let result: StreamResult;
+  try {
+    result = await attempt(announced);
+    if (!result.ok && !result.empty) {
+      const other: DocumentFormat = announced === 'ndjson' ? 'json' : 'ndjson';
+      // NDJSON saved as .json fails at its second record; check its head first.
+      if (other === 'json' || looksLikeNdjson(result.head ?? '')) {
+        const second = await attempt(other);
+        if (second.ok) {
+          result = second;
+          format = other;
+        }
+      }
+    }
+  } catch (cause) {
+    if (signal?.aborted) {
+      return { ok: false, error: { kind: 'cancelled', message: 'The read was cancelled.' } };
+    }
+    if (cause instanceof ReadFailure) return { ok: false, error: readError(cause.reason, compressed) };
+    return {
+      ok: false,
+      error: {
+        kind: 'out-of-memory',
+        message: 'The browser ran out of memory parsing this file.',
+        detail: cause instanceof Error ? cause.message : String(cause),
+      },
+    };
+  }
+
+  if (!result.ok) {
+    if (result.empty) {
+      return {
+        ok: false,
+        error: compressed
+          ? { kind: 'empty', message: 'This file is gzip-compressed, and empty once decompressed.' }
+          : { kind: 'empty', message: 'This file contains no JSON.' },
+      };
+    }
+    return { ok: false, error: syntaxError(format, result.location, result.detail) };
+  }
+
+  onProgress?.(1);
+  const totalMs = performance.now() - started;
+  return {
+    ok: true,
+    value: result.value,
+    format,
+    recordCount: result.recordCount,
+    charSize: result.charSize,
+    compressed,
+    streamed: true,
+    timings: { readMs: Math.max(0, totalMs - result.parseMs), parseMs: result.parseMs },
+  };
+}
+
+/**
+ * What opening this file may cost in memory, for the warning shown first.
+ * Read whole, the transient text comes on top of the graph; streamed, it does
+ * not. Measured on synthetic exports in Chromium.
+ */
+export function estimatedMemory(file: File): number {
+  return file.size * (file.size > STREAM_ABOVE_BYTES ? STREAMED_MEMORY_FACTOR : 3);
 }
